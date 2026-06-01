@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kombat Básico: Julya vs Agner</title>
+    <style>
+        body {
+            background-color: #111;
+            color: #fff;
+            font-family: 'Courier New', Courier, monospace;
+            text-align: center;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 { color: #ff3333; text-shadow: 2px 2px #000; }
+        .container { max-width: 600px; margin: 0 auto; background: #222; padding: 20px; border: 3px solid #ff3333; border-radius: 10px; }
+        .setup, .game-area { display: none; }
+        .active { display: block; }
+        input, button { padding: 10px; margin: 10px; font-size: 16px; background: #333; color: white; border: 1px solid #ff3333; }
+        button:hover { background: #ff3333; cursor: pointer; }
+        .arena { display: flex; justify-content: space-between; margin-top: 20px; padding: 20px; background: #333; border: 2px solid #555; }
+        .fighter { font-size: 18px; font-weight: bold; width: 45%; }
+        .hp-bar { background: #555; width: 100%; height: 20px; border: 1px solid #fff; margin-top: 5px; }
+        .hp-fill { background: #ff3333; height: 100%; width: 100%; transition: width 0.3s; }
+        .log { margin-top: 20px; height: 100px; overflow-y: auto; background: #000; padding: 10px; border: 1px solid #555; text-align: left; font-size: 14px; }
+        .controls button { width: 100%; margin: 5px 0; }
+    </style>
+    <script src="https://unpkg.com/peerjs@1.4.7/dist/peerjs.min.js"></script>
+</head>
+<body>
+
+    <h1>KOMBAT BÁSICO</h1>
+
+    <div class="container">
+        <div id="setup-screen" class="active">
+            <h3>Passo 1: Conectar com o Amigo</h3>
+            <p>Seu ID (Envie para seu amigo): <strong id="my-id" style="color: #00ff00;">Carregando...</strong></p>
+            <input type="text" id="peer-id-input" placeholder="Cole o ID do seu amigo aqui">
+            <button onclick="connectToPeer()">Conectar ao Amigo</button>
+            <p id="connection-status" style="color: yellow;">Aguardando conexão...</p>
+        </div>
+
+        <div id="char-screen" class="setup">
+            <h3>Passo 2: Escolha seu Lutador</h3>
+            <button onclick="selectCharacter('Julya')">Jogar como JULYA</button>
+            <button onclick="selectCharacter('Agner')">Jogar como AGNER</button>
+            <p id="selection-status"></p>
+        </div>
+
+        <div id="game-screen" class="game-area">
+            <div class="arena">
+                <div class="fighter">
+                    <span id="p1-name">Julya</span>
+                    <div class="hp-bar"><div id="p1-hp" class="hp-fill"></div></div>
+                </div>
+                <div style="font-size: 24px; align-self: center; color: #ff3333;">VS</div>
+                <div class="fighter">
+                    <span id="p2-name">Agner</span>
+                    <div class="hp-bar"><div id="p2-hp" class="hp-fill"></div></div>
+                </div>
+            </div>
+
+            <div class="controls" id="action-controls" style="margin-top: 20px;">
+                <p>Seu Turno! Escolha um golpe:</p>
+                <button onclick="sendAction('soco')">Soco (Dano leve / Alta precisão)</button>
+                <button onclick="sendAction('chute')">Chute (Dano médio / Média precisão)</button>
+                <button onclick="sendAction('especial')">Golpe Especial (Dano alto / Baixa precisão)</button>
+            </div>
+            <p id="turn-status" style="color: yellow; margin-top: 10px;">Aguardando o outro jogador...</p>
+
+            <div class="log" id="combat-log">O combate começou!</div>
+        </div>
+    </div>
+
+    <script>
+        let peer;
+        let conn;
+        let myChar = "";
+        let opponentChar = "";
+        let myTurn = false;
+
+        let gameState = {
+            Julya: { hp: 100 },
+            Agner: { hp: 100 }
+        };
+
+        // Inicializa o sistema de conexão online
+        peer = new Peer();
+
+        peer.on('open', (id) => {
+            document.getElementById('my-id').innerText = id;
+        });
+
+        // Aguarda alguém conectar a você
+        peer.on('connection', (connection) => {
+            conn = connection;
+            setupConnection();
+            document.getElementById('connection-status').innerText = "Conectado! Escolham os personagens.";
+            showScreen('char-screen');
+        });
+
+        // Função para conectar ao ID do amigo
+        function connectToPeer() {
+            const peerId = document.getElementById('peer-id-input').value;
+            if (peerId) {
+                conn = peer.connect(peerId);
+                setupConnection();
+                document.getElementById('connection-status').innerText = "Conectando...";
+            }
+        }
+
+        function setupConnection() {
+            conn.on('open', () => {
+                document.getElementById('connection-status').innerText = "Conectado! Escolham os personagens.";
+                showScreen('char-screen');
+                // O jogador que iniciou a conexão ataca por segundo para equilibrar
+                myTurn = false; 
+            });
+
+            conn.on('data', (data) => {
+                handleNetworkData(data);
+            });
+        }
+
+        function showScreen(screenId) {
+            document.getElementById('setup-screen').classList.remove('active');
+            document.getElementById('char-screen').classList.remove('active');
+            document.getElementById('game-screen').classList.remove('active');
+            document.getElementById(screenId).classList.add('active');
+        }
+
+        // Seleção de Personagem
+        function selectCharacter(name) {
+            myChar = name;
+            opponentChar = (name === "Julya") ? "Agner" : "Julya";
+            document.getElementById('selection-status').innerText = "Você escolheu " + myChar + ". Aguardando oponente...";
+            conn.send({ type: 'select', char: name });
+            checkStartGame();
+        }
+
+        function handleNetworkData(data) {
+            if (data.type === 'select') {
+                if (data.char === myChar) {
+                    alert("Seu amigo escolheu o mesmo personagem! Por favor, mude para o outro.");
+                    document.getElementById('selection-status').innerText = "Escolha o outro personagem.";
+                    myChar = "";
+                    return;
+                }
+                // Se eu já escolhi e ele também, o jogo pode começar
+                if (myChar) {
+                    myTurn = true; // Quem recebe a seleção joga primeiro
+                    checkStartGame();
+                }
+            } else if (data.type === 'action') {
+                executeCombat(data.char, data.action);
+                myTurn = true;
+                updateTurnUI();
+            }
+        }
+
+        function checkStartGame() {
+            if (myChar && conn) {
+                showScreen('game-screen');
+                updateTurnUI();
+            }
+        }
+
+        function updateTurnUI() {
+            const controls = document.getElementById('action-controls');
+            const status = document.getElementById('turn-status');
+            
+            if (gameState.Julya.hp <= 0 || gameState.Agner.hp <= 0) {
+                controls.style.display = 'none';
+                status.innerText = "FIM DE JOGO!";
+                return;
+            }
+
+            if (myTurn) {
+                controls.style.display = 'block';
+                status.innerText = "Sua vez de atacar!";
+            } else {
+                controls.style.display = 'none';
+                status.innerText = "Aguardando o ataque de seu amigo...";
+            }
+        }
+
+        // Lógica de Ação e Combate
+        function sendAction(actionType) {
+            if (!myTurn) return;
+            conn.send({ type: 'action', char: myChar, action: actionType });
+            executeCombat(myChar, actionType);
+            myTurn = false;
+            updateTurnUI();
+        }
+
+        function executeCombat(attacker, action) {
+            let damage = 0;
+            let chance = Math.random();
+            let hit = false;
+            let msg = "";
+
+            if (action === 'soco') {
+                damage = 10;
+                if (chance > 0.1) hit = true; // 90% de chance de acerto
+            } else if (action === 'chute') {
+                damage = 18;
+                if (chance > 0.3) hit = true; // 70% de chance de acerto
+            } else if (action === 'especial') {
+                damage = 35;
+                if (chance > 0.6) hit = true; // 40% de chance de acerto
+            }
+
+            let defender = (attacker === "Julya") ? "Agner" : "Julya";
+
+            if (hit) {
+                gameState[defender].hp -= damage;
+                if (gameState[defender].hp < 0) gameState[defender].hp = 0;
+                msg = `${attacker} usou ${action.toUpperCase()} em ${defender} causando ${damage} de dano!`;
+            } else {
+                msg = `${attacker} tentou usar ${action.toUpperCase()} mas ${defender} ESQUIVOU!`;
+            }
+
+            // Atualiza as barras de vida na tela
+            document.getElementById('p1-hp').style.width = gameState.Julya.hp + "%";
+            document.getElementById('p2-hp').style.width = gameState.Agner.hp + "%";
+
+            // Log de combate
+            const log = document.getElementById('combat-log');
+            log.innerHTML += `<br>${msg}`;
+            log.scrollTop = log.scrollHeight;
+
+            // Verifica se alguém perdeu
+            if (gameState[defender].hp <= 0) {
+                log.innerHTML += `<br><strong style="color: #00ff00;">${attacker} VENCEU O KOMBAT! FATALITY!</strong>`;
+                updateTurnUI();
+            }
+        }
+    </script>
+</body>
+</html>
